@@ -1,7 +1,12 @@
-var blocked = false;
-var novelId;
+// Seamless Reader — ncode.syosetu.com 向けの content script
+// 役割: 1)「次へ」をスクロールで自動読み込み 2) 現在位置のブックマーク保存 3)「後で読む」リストへの登録
+
+var blocked = false; // 自動読み込み中は再入防止のために true になる
+var novelId; // 現在のページ URL から取り出す小説ID（例: n1234ab）
+
 
 window.onload = function () {
+    // 「後で読む」ボタンをページに追加し、保存済みのブックマークを読み込む
     setReadLaterButton();
 
     chrome.storage.local.get(function (items) {
@@ -9,6 +14,7 @@ window.onload = function () {
         bookmarkList = items;
     });
 
+    // URL のパス切れ（/novelId/...）が十分あるときだけ novelId を設定する
     const url = location.href;
     var urlElements = url.split('/');
     if (urlElements.length >= 5) {
@@ -18,17 +24,21 @@ window.onload = function () {
 };
 
 // 後で読む機能
+// ページ上部に「後で読む」ボタンを追加し、押すと小説ごとの記録を chrome.storage.local に保存する
 function setReadLaterButton() {
     const urlElements = location.href.split('/');
+    // novelId を取り出せない URL（トップページ等）ではボタンを出さない
     if (urlElements.length < 5) {
         return;
     }
     var novelId = '';
     novelId = urlElements[3];
+    // 保存するURLは常に小説のトップページ（続きはブックマーク側の番号から辿る）
     const url = `https://ncode.syosetu.com/${novelId}/`;
     const announce = document.getElementsByClassName('c-announce')[0];
     const menu = document.getElementsByClassName('c-menu__body')[0];
 
+    // 小説ページなら本文の見出しから、続きページなら上部のannounce欄からタイトルを取る
     var title = '';
     if (urlElements.length === 5) {
         title = document.getElementsByClassName('p-novel__title')[0].textContent;
@@ -37,6 +47,7 @@ function setReadLaterButton() {
         title = announce.getElementsByTagName('a')[0].textContent;
     }
 
+    // ボタン本体（「後で読む」）を作る
     const laterButton = document.createElement('div');
     laterButton.id = 'later-button';
     const span = document.createElement('span');
@@ -47,6 +58,8 @@ function setReadLaterButton() {
         var entity = {};
         const date = new Date();
         // 後で読むやつはIDの頭に$をつける
+        // （$なしのIDはスクロール保存による「現在位置」のブックマークで、
+        //   popup.js / stock.js 側でこの $ で両者を区別している）
         entity['$'+novelId] = {
             "title": title,
             "url": url,
@@ -66,6 +79,7 @@ function setReadLaterButton() {
     adjustLayout.insertAdjacentElement('beforebegin', laterButton);
 }
 
+// 登録完了のトースト（「登録されました」）を3秒間表示する
 function myAlert() {
     var body = document.querySelector('body');
     var dialog = document.createElement('div');
@@ -85,6 +99,7 @@ function myAlert() {
     }, 3000);
 }
 
+// popup.js からの「novelIdをくれ」メッセージへの返信
 chrome.runtime.onMessage.addListener(function (req, sender, sendResponse) {
     if (req.message === 'novelId') {
         const url = location.href;
@@ -98,6 +113,7 @@ chrome.runtime.onMessage.addListener(function (req, sender, sendResponse) {
     return true
 })
 
+// ページ下部のページャーに「次」へのリンクがあるかどうか
 function isExistNext() {
     var ret = false;
     var pager = document.getElementsByClassName('c-pager')[0];
@@ -113,6 +129,7 @@ function isExistNext() {
     return ret;
 }
 
+// スクロールが下端から4000px以内に入ると scrollBottom イベントを発火させる
 var scrollBottomEvent = new Event('scrollBottom');
 window.document.addEventListener('scroll', function () {
     var body = window.document.body;
@@ -126,12 +143,14 @@ window.document.addEventListener('scroll', function () {
     }
 });
 
+// 次ページへのリンク（複数のページャーがある場合は一番下のものを使う）
 function getNextPager() {
     const nextPages = document.getElementsByClassName('c-pager__item--next');
     const nextPage = nextPages[nextPages.length - 1];
     return nextPage;
 }
 
+// 取得したHTMLから本文（.p-novel）を取り出す
 function getPost(content) {
     const post = content.getElementsByClassName('p-novel')[0];
     return post;
@@ -143,12 +162,17 @@ function getNextUrl() {
     return nextUrl;
 }
 
+// 現在のページの announce 欄から小説タイトルを取る
+// （呼び出し側は nextContent を渡しているが、この関数は引数を取らず
+//   現在表示中のドキュメントを読む点に注意）
 function getNovelTitle() {
     const title = document.getElementsByClassName('c-announce')[0].getElementsByTagName('a')[0];
     const ret = title.textContent;
     return ret;
 }
 
+// scrollBottom イベント: 「次」があれば次ページをXHRで取得し、本文を今のページに連結する。
+// 同時に (小説ID -> {タイトル, 読んだページURL, 話数, 日時}) をブックマークとして保存する。
 document.addEventListener('scrollBottom', function () {
     if (isExistNext()) {
         if (blocked) return;
@@ -181,8 +205,10 @@ document.addEventListener('scrollBottom', function () {
 
                 var entity = {};
                 const novelTitle = getNovelTitle(nextContent);
+                // URLのパス切れ4番目が話数（例: https://ncode.syosetu.com/n1234ab/5/ -> "5"）
                 const number = nextUrl.split('/')[4];
                 const date = new Date();
+                // 小説IDをそのままキーにする（$なし = 現在位置のブックマーク）
                 entity[novelId] = {
                     "title": novelTitle,
                     "url": nextUrl,
